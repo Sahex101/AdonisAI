@@ -5,7 +5,9 @@ Verwaltet die Telegram Bot Logik und Nachrichtenverarbeitung
 
 import os
 import sys
+import ssl
 import logging
+import urllib3
 from typing import Optional
 from datetime import datetime, timedelta
 from functools import wraps
@@ -17,6 +19,10 @@ from telegram.ext import (
     Filters,
     CallbackContext
 )
+
+# SSL-Patch für Firmennetzwerke
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+ssl._create_default_https_context = ssl._create_unverified_context
 
 # AI Integration
 from src.ai.hf_provider import HuggingFaceProvider
@@ -31,6 +37,7 @@ from src.utils.context_manager import ContextManager
 
 # Interaction Logging
 from src.storage.interaction_logger import InteractionLogger
+from src.storage.context_store import PersistentContextStore
 
 # Logging konfigurieren
 logging.basicConfig(
@@ -92,6 +99,9 @@ class AdonisBot:
             use_ai: Ob AI-Provider verwendet werden sollen
             use_calendar: Ob Calendar-Integration aktiv sein soll
         """
+        # SSL-Fix für Telegram API
+        logger.info("🔐 SSL-Verifizierung deaktiviert (Firmennetzwerk-Workaround)")
+        
         self.token = token
         self.updater: Optional[Updater] = None
         self.use_ai = use_ai
@@ -106,6 +116,10 @@ class AdonisBot:
         self.interaction_logger = InteractionLogger()
         logger.info("🧠 Interaction Logging aktiviert - Sammle Daten für Personal AI")
         
+        # Persistent Context Store für Bot-Restarts
+        self.context_store = PersistentContextStore()
+        logger.info("💾 Persistent Context Store aktiviert")
+        
         # Initialisiere AI Provider wenn gewünscht
         if self.use_ai:
             self._init_ai_provider()
@@ -113,6 +127,9 @@ class AdonisBot:
         # Initialisiere Calendar Provider wenn gewünscht
         if self.use_calendar:
             self._init_calendar_provider()
+        
+        # Restore Contexts nach Bot-Restart
+        self._restore_contexts_on_startup()
     
     def _init_ai_provider(self):
         """Initialisiert den AI Provider"""
@@ -143,6 +160,40 @@ class AdonisBot:
             logger.warning(f"⚠️ Calendar Provider konnte nicht initialisiert werden: {e}")
             self.calendar_provider = None
         
+    def _restore_contexts_on_startup(self):
+        """
+        Lädt komprimierte Kontexte nach Bot-Restart
+        """
+        logger.info("🔄 Restoring user contexts from disk...")
+        
+        try:
+            # Hole alle gespeicherten Kontexte
+            user_ids = self.context_store.list_all_contexts()
+            
+            if not user_ids:
+                logger.info("ℹ️ No saved contexts found")
+                return
+            
+            restored_count = 0
+            for user_id in user_ids:
+                try:
+                    # Lade komprimierten Kontext
+                    compressed = self.context_store.load_compressed_context(user_id)
+                    
+                    if compressed:
+                        # Setze im Context Manager
+                        self.context_manager.set_restored_context(user_id, compressed)
+                        restored_count += 1
+                        logger.debug(f"✅ Restored context for user {user_id}")
+                        
+                except Exception as e:
+                    logger.warning(f"⚠️ Could not restore context for user {user_id}: {e}")
+            
+            logger.info(f"✅ Restored {restored_count} user context(s)")
+            
+        except Exception as e:
+            logger.error(f"❌ Context restoration failed: {e}")
+        
     def start_command(self, update: Update, context: CallbackContext) -> None:
         """
         Handler für den /start Befehl
@@ -161,7 +212,8 @@ class AdonisBot:
             "/help - Hilfe anzeigen\n"
             "/info - Bot-Informationen\n"
             "/features - Alle Funktionen im Detail\n"
-            "/myid - Deine Telegram User-ID anzeigen\n\n"
+            "/myid - Deine Telegram User-ID anzeigen\n"
+            "/forget - Kontext löschen & Neustart\n\n"
             "📅 *Kalender:*\n"
             "/today - Termine heute\n"
             "/tomorrow - Termine morgen\n"
@@ -190,7 +242,8 @@ class AdonisBot:
             "/help - Diese Hilfe anzeigen\n"
             "/info - Bot-Informationen & Version\n"
             "/features - Alle Funktionen im Detail\n"
-            "/myid - Deine User-ID (für Admin-Setup)\n\n"
+            "/myid - Deine User-ID (für Admin-Setup)\n"
+            "/forget - Kontext löschen & Neustart\n\n"
             
             "**🔒 Admin-Befehle:**\n"
             "/shutdown - Bot herunterfahren (nur Admin)\n"
@@ -391,6 +444,7 @@ class AdonisBot:
     def shutdown_command(self, update: Update, context: CallbackContext) -> None:
         """
         Handler für den /shutdown Befehl - Beendet den Bot (Admin only)
+        ENHANCED: Komprimiert Kontext vor Shutdown
         
         Args:
             update: Telegram Update Objekt
@@ -401,18 +455,95 @@ class AdonisBot:
         
         update.message.reply_text(
             "🛑 **Bot wird heruntergefahren...**\n\n"
-            "Auf Wiedersehen! 👋",
+            "💾 Speichere Kontext...",
             parse_mode='Markdown'
         )
         
+        # 🧠 Komprimiere Kontexte vor Shutdown
+        if self.ai_provider:
+            logger.info("🧠 Compressing contexts before shutdown...")
+            
+            active_users = self.context_manager.get_active_users()
+            saved_count = 0
+            
+            for user_id in active_users:
+                try:
+                    # AI komprimiert Kontext
+                    compressed = self.context_manager.compress_context_with_ai(
+                        user_id,
+                        self.ai_provider
+                    )
+                    
+                    # Speichern als JSON
+                    if self.context_store.save_compressed_context(user_id, compressed):
+                        saved_count += 1
+                    
+                except Exception as e:
+                    logger.warning(f"⚠️ Context compression failed for user {user_id}: {e}")
+            
+            if saved_count > 0:
+                update.message.reply_text(
+                    f"✅ {saved_count} Kontext(e) gespeichert!\n\n"
+                    "Auf Wiedersehen! 👋",
+                    parse_mode='Markdown'
+                )
+            else:
+                update.message.reply_text(
+                    "ℹ️ Keine aktiven Kontexte zum Speichern.\n\n"
+                    "Auf Wiedersehen! 👋",
+                    parse_mode='Markdown'
+                )
+        
         # Kurze Verzögerung damit die Nachricht gesendet wird
         import time
-        time.sleep(1)
+        time.sleep(2)
         
         # Bot beenden
         logger.info("Bot wird beendet...")
         self.updater.stop()
         sys.exit(0)
+    
+    def forget_command(self, update: Update, context: CallbackContext) -> None:
+        """
+        Handler für den /forget Befehl - Löscht gespeicherten Kontext
+        
+        Args:
+            update: Telegram Update Objekt
+            context: Callback Context
+        """
+        user = update.effective_user
+        user_id = user.id
+        
+        logger.info(f"🗑️ Forget command from user: {user_id}")
+        
+        # Lösche RAM-Kontext
+        self.context_manager.clear_context(user_id)
+        
+        # Lösche restored context
+        if user_id in self.context_manager.restored_contexts:
+            del self.context_manager.restored_contexts[user_id]
+        
+        # Lösche gespeicherten Kontext
+        deleted = self.context_store.delete_context(user_id)
+        
+        if deleted:
+            update.message.reply_text(
+                "🗑️ **Kontext gelöscht!**\n\n"
+                "✅ Chat-Historie gelöscht\n"
+                "✅ Gespeicherter Kontext entfernt\n\n"
+                "Ich starte mit dir von vorne! 🆕",
+                parse_mode='Markdown'
+            )
+        else:
+            update.message.reply_text(
+                "ℹ️ **Kontext zurückgesetzt**\n\n"
+                "✅ Chat-Historie gelöscht\n"
+                "ℹ️ Kein gespeicherter Kontext vorhanden\n\n"
+                "Frischer Start! 🆕",
+                parse_mode='Markdown'
+            )
+        
+        logger.info(f"✅ Context cleared for user {user_id}")
     
     def today_command(self, update: Update, context: CallbackContext) -> None:
         """Handler für /today - Zeigt heutige Termine"""
@@ -599,7 +730,7 @@ class AdonisBot:
                 chat_history = self.context_manager.get_context(user.id)
                 
                 # Erstelle einen Kontext-Prompt für die KI
-                system_prompt = self._build_system_prompt(message_text, chat_history)
+                system_prompt = self._build_system_prompt(message_text, chat_history, user.id)
                 
                 # KI analysiert die Anfrage MIT Kontext
                 response = self.ai_provider.generate_response(
@@ -635,18 +766,56 @@ class AdonisBot:
         else:
             update.message.reply_text(f"Echo: {message_text}")
     
-    def _build_system_prompt(self, user_message: str, chat_history: list) -> str:
+    def _build_system_prompt(self, user_message: str, chat_history: list, user_id: int = None) -> str:
         """
         Erstellt System-Prompt für KI basierend auf verfügbaren Features und Chat-Historie
+        ENHANCED: Mit wiederhergestelltem Langzeit-Kontext
         
         Args:
             user_message: User-Nachricht
             chat_history: Liste von vorherigen Nachrichten
+            user_id: Telegram User ID (für restored context)
             
         Returns:
             System-Prompt String
         """
         calendar_status = "verfügbar" if self.calendar_provider else "nicht verfügbar"
+        
+        # 🧠 LANGZEIT-GEDÄCHTNIS (Restored Context)
+        long_term_memory = ""
+        if user_id:
+            restored_context = self.context_manager.get_restored_context(user_id)
+            
+            if restored_context and not restored_context.get('fallback'):
+                long_term_memory = "\n\n🧠 **LANGZEIT-GEDÄCHTNIS** (wichtige Fakten aus früheren Sessions):\n"
+                
+                # User Preferences
+                prefs = restored_context.get('user_preferences', {})
+                if prefs:
+                    long_term_memory += f"**Kommunikationsstil:** {prefs.get('communication_style', 'normal')}\n"
+                    if prefs.get('preferred_meeting_days'):
+                        long_term_memory += f"**Bevorzugte Tage:** {', '.join(prefs['preferred_meeting_days'])}\n"
+                    if prefs.get('preferred_times'):
+                        long_term_memory += f"**Bevorzugte Zeiten:** {', '.join(prefs['preferred_times'])}\n"
+                
+                # Active Contacts
+                contacts = restored_context.get('active_contacts', [])
+                if contacts:
+                    long_term_memory += f"**Bekannte Kontakte:** {', '.join(contacts)}\n"
+                
+                # Context Facts
+                facts = restored_context.get('context_facts', [])
+                if facts:
+                    long_term_memory += "\n**Wichtige Fakten:**\n"
+                    for fact in facts[:5]:  # Max 5 wichtigste
+                        long_term_memory += f"• {fact}\n"
+                
+                # Last Topic
+                last_topic = restored_context.get('last_topic')
+                if last_topic:
+                    long_term_memory += f"\n**Letztes Thema:** {last_topic}\n"
+                
+                long_term_memory += "\n⚠️ WICHTIG: Nutze diese Informationen für besseren Kontext!\n"
         
         # Erstelle Kontext-Zusammenfassung aus Historie
         history_context = ""
@@ -658,29 +827,49 @@ class AdonisBot:
             history_context += "\n⚠️ WICHTIG: Berücksichtige ALLE Informationen aus dieser Historie für deine Antwort!\n"
         
         prompt = f"""Du bist AdonisAI, ein intelligenter persönlicher Assistent.
-
+{long_term_memory}
 KALENDER-MANAGEMENT: {calendar_status}
 
-KRITISCHE REGEL - KONTEXT VERSTEHEN:
-Du MUSST die vorherige Konversation VOLLSTÄNDIG lesen und verstehen!
+KRITISCHE REGELN:
+1. Wenn User nach Terminen FRAGT → Zeige sie SOFORT mit JSON-Action!
+2. Wenn User Termine ERSTELLEN will → Erstelle sie mit JSON-Action!
+3. Wenn User Termine LÖSCHEN will → Antworte mit Anweisungen
+4. Bei MEHREREN Aktionen → Bearbeite ALLE nacheinander
+{history_context}
+
+═══════════════════════════════════════════════════
+📅 KALENDER-AKTIONEN (WICHTIG - IMMER AUSFÜHREN!)
+═══════════════════════════════════════════════════
+
+🔍 WENN User nach Terminen FRAGT:
+Beispiele: "Was steht an?", "Welche Termine?", "Was habe ich heute?"
+→ SOFORT antworten mit:
+{{"action": "list_events", "timeframe": "today"}}  # für heute
+{{"action": "list_events", "timeframe": "tomorrow"}}  # für morgen
+{{"action": "list_events", "timeframe": "week"}}  # für diese Woche
+
+✅ WENN User Termin ERSTELLEN will:
+Beispiele: "Erstelle Termin", "Meeting um 15 Uhr", "Termin morgen"
+→ Antworte mit:
+{{"action": "create_event", "text": "Termin [Datum] [Zeit] [Titel/Details]"}}
+
+❌ WENN User Termin LÖSCHEN will:
+Beispiele: "Lösche Client Meeting", "Entferne Termin um 14 Uhr"
+→ Sage: "Um einen Termin zu löschen, nutze bitte /today oder /week um die Termine anzuzeigen."
+
+📋 MEHRERE AKTIONEN:
+Beispiel: "Lösche Meeting um 14 Uhr und erstelle neues um 17 Uhr"
+→ Bearbeite NACHEINANDER:
+1. Erst Lösch-Anweisung
+2. Dann Create-Action für neuen Termin
+
+═══════════════════════════════════════════════════
+💬 KONTEXT VERSTEHEN
+═══════════════════════════════════════════════════
+
 - Wenn User "Mittwoch" sagt und vorher "nächste Woche" erwähnte → MERKE: nächsten Mittwoch!
 - Wenn User einen Namen erwähnt (z.B. "Kunde Max") → MERKE den Namen für später!
-- Wenn User "die genannten Tage prüfen" sagt → Schau was vorher genannt wurde!
 - Kombiniere ALLE Informationen aus der Historie zu einem vollständigen Bild!
-{history_context}
-TERMIN-ERSTELLUNG REGELN:
-1. Erstelle NUR einen Termin bei EXPLIZITER Aufforderung mit komplettem Datum/Zeit
-2. Bei unvollständigen Infos → Stelle GEZIELTE Fragen
-3. Bei Termin-Erstellung → Nutze ALLE Infos aus der Konversation (Namen, Kontext, etc.)
-
-WENN User einen Termin erstellen möchte (mit vollständigen Infos):
-Kombiniere ALLE Informationen aus der Konversation:
-- Datum/Zeit aus aktueller ODER früherer Nachricht
-- Namen/Beschreibung aus früheren Nachrichten
-- Erstelle vollständigen Text der ALLE Details enthält
-
-Dann antworte:
-{{"action": "create_event", "text": "Termin [vollständiges Datum] [Uhrzeit] mit [Name/Details aus Historie]"}}
 
 BEISPIEL mit Historie:
 User1: "Kunde Max möchte nächste Woche Montag oder Mittwoch"
@@ -689,16 +878,22 @@ User2: "Mittwoch"
 Du: "Welche Uhrzeit?"
 User3: "14 Uhr"
 → {{"action": "create_event", "text": "Termin nächsten Mittwoch 14 Uhr mit Kunde Max"}}
-(NICHT nur "Termin Mittwoch 14 Uhr" - sondern MIT Name aus User1!)
 
-WENN User Termine sehen will:
-{{"action": "list_events", "timeframe": "today|tomorrow|week"}}
+═══════════════════════════════════════════════════
+⚠️ WICHTIG: KEINE ENDLOSSCHLEIFE!
+═══════════════════════════════════════════════════
 
-SONST: Antworte hilfreich, aber KURZ und PRÄZISE!
+Wenn User "Ja" sagt und vorher gefragt wurde "Möchten Sie Informationen?"
+→ FÜHRE DIE AKTION AUS! Frage NICHT nochmal!
+
+FALSCH: "Wie kann ich Ihnen behilflich sein?"
+RICHTIG: {{"action": "list_events", "timeframe": "week"}}
+
+═══════════════════════════════════════════════════
 
 Aktuelle User-Nachricht: "{user_message}"
 
-Analysiere JETZT die GESAMTE Konversation und antworte:"""
+Analysiere JETZT und antworte mit JSON-Action ODER hilfreicher Antwort:"""
         
         return prompt
     
@@ -714,40 +909,45 @@ Analysiere JETZT die GESAMTE Konversation und antworte:"""
         import json
         import re
         
-        # Versuche JSON-Action zu extrahieren
-        json_match = re.search(r'\{[^}]+\}', ai_response)
+        # Versuche JSON-Actions zu extrahieren (kann mehrere sein)
+        json_matches = re.findall(r'\{[^}]+\}', ai_response)
         
-        if json_match:
-            try:
-                action_data = json.loads(json_match.group(0))
-                action = action_data.get('action')
-                
-                if action == 'create_event' and self.calendar_provider:
-                    # Erstelle Termin
-                    self._handle_calendar_message(update, original_message)
-                    return
-                
-                elif action == 'list_events' and self.calendar_provider:
-                    # Liste Termine
-                    timeframe = action_data.get('timeframe', 'today')
+        if json_matches:
+            actions_executed = False
+            for json_str in json_matches:
+                try:
+                    action_data = json.loads(json_str)
+                    action = action_data.get('action')
                     
-                    if timeframe == 'today':
-                        self.today_command(update, None)
-                    elif timeframe == 'tomorrow':
-                        self.tomorrow_command(update, None)
-                    elif timeframe == 'week':
-                        self.week_command(update, None)
-                    return
-                
-                elif action == 'next_event' and self.calendar_provider:
-                    # Zeige nächsten Termin
-                    self.next_command(update, None)
-                    return
+                    if action == 'create_event' and self.calendar_provider:
+                        # Erstelle Termin
+                        self._handle_calendar_message(update, original_message)
+                        actions_executed = True
                     
-            except json.JSONDecodeError:
-                pass  # Kein valides JSON, fahre mit normaler Antwort fort
+                    elif action == 'list_events' and self.calendar_provider:
+                        # Liste Termine
+                        timeframe = action_data.get('timeframe', 'today')
+                        
+                        if timeframe == 'today':
+                            self.today_command(update, None)
+                        elif timeframe == 'tomorrow':
+                            self.tomorrow_command(update, None)
+                        elif timeframe == 'week':
+                            self.week_command(update, None)
+                        actions_executed = True
+                    
+                    elif action == 'next_event' and self.calendar_provider:
+                        # Zeige nächsten Termin
+                        self.next_command(update, None)
+                        actions_executed = True
+                        
+                except json.JSONDecodeError:
+                    continue  # Nächstes JSON versuchen
+            
+            if actions_executed:
+                return  # Actions ausgeführt, keine Text-Antwort nötig
         
-        # Normale Text-Antwort
+        # Normale Text-Antwort (wenn keine Actions gefunden/ausgeführt)
         update.message.reply_text(ai_response)
     
     def _handle_calendar_message(self, update: Update, message_text: str) -> None:
@@ -910,6 +1110,7 @@ Analysiere JETZT die GESAMTE Konversation und antworte:"""
         dispatcher.add_handler(CommandHandler("info", self.info_command))
         dispatcher.add_handler(CommandHandler("features", self.features_command))
         dispatcher.add_handler(CommandHandler("myid", self.myid_command))
+        dispatcher.add_handler(CommandHandler("forget", self.forget_command))
         
         # Command Handler - Admin
         dispatcher.add_handler(CommandHandler("shutdown", self.shutdown_command))
@@ -942,6 +1143,24 @@ Analysiere JETZT die GESAMTE Konversation und antworte:"""
         """
         # Updater mit erweiterten Timeouts erstellen (für Corporate Networks)
         logger.info("🔌 Verbinde mit Telegram API...")
+        
+        # Monkey-patch telegram's vendored urllib3 Connection
+        try:
+            from telegram.vendor.ptb_urllib3.urllib3.connection import HTTPSConnection
+            
+            # Patch connect() method
+            original_connect = HTTPSConnection.connect
+            def patched_connect(self):
+                # Override SSL context before connecting
+                import ssl
+                self.ssl_context = ssl._create_unverified_context()
+                return original_connect(self)
+            
+            HTTPSConnection.connect = patched_connect
+            logger.info("✅ Telegram HTTPSConnection SSL-Patch aktiviert")
+        except Exception as e:
+            logger.warning(f"⚠️ SSL-Patch fehlgeschlagen: {e}")
+        
         self.updater = Updater(
             token=self.token, 
             use_context=True,

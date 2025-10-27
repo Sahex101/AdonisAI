@@ -50,6 +50,7 @@ logs/
 data/*.db
 data/*.db-journal
 data/exports/
+data/contexts/
 
 # Training Data (Privacy)
 data/*.sqlite

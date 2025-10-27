@@ -13,6 +13,10 @@ from dotenv import load_dotenv
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+# SSL Patch für Corporate Firewall (Zscaler)
+from src.utils.ssl_patch import apply_ssl_patch
+apply_ssl_patch()
+
 from src.bot.telegram_bot import create_bot
 
 # Logging konfigurieren
