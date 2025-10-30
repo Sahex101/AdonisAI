@@ -1,81 +1,45 @@
 """
-AI Client - Interface für verschiedene AI Provider
+AI Client - Factory für AI Provider
 """
 
-from abc import ABC, abstractmethod
-from typing import Optional, Dict, Any
+import os
+import logging
+
+logger = logging.getLogger(__name__)
 
 
-class AIProvider(ABC):
+def get_ai_provider(provider_name=None):
     """
-    Abstrakte Basisklasse für AI Provider
+    Factory-Funktion zum Erstellen des AI Providers
+    
+    Args:
+        provider_name: 'openrouter' oder 'huggingface' (default: aus .env)
+        
+    Returns:
+        AI Provider Instanz
     """
+    if provider_name is None:
+        provider_name = os.getenv('AI_PROVIDER', 'openrouter').lower()
     
-    @abstractmethod
-    async def generate_response(self, prompt: str, context: Optional[Dict[str, Any]] = None) -> str:
-        """
-        Generiert eine Antwort basierend auf dem Prompt
-        
-        Args:
-            prompt: User Input / Prompt
-            context: Optionaler Kontext für die Generierung
-            
-        Returns:
-            Generierte Antwort als String
-        """
-        pass
-    
-    @abstractmethod
-    async def analyze_intent(self, text: str) -> Dict[str, Any]:
-        """
-        Analysiert die Absicht des Benutzers
-        
-        Args:
-            text: Benutzer-Eingabe
-            
-        Returns:
-            Dictionary mit erkannter Absicht und Parametern
-        """
-        pass
+    if provider_name == 'openrouter':
+        from .openrouter_provider import OpenRouterProvider
+        return OpenRouterProvider()
+    elif provider_name == 'huggingface' or provider_name == 'hf':
+        from .hf_provider import HuggingFaceProvider
+        return HuggingFaceProvider()
+    else:
+        logger.warning(f"Unbekannter Provider '{provider_name}' - nutze OpenRouter")
+        from .openrouter_provider import OpenRouterProvider
+        return OpenRouterProvider()
 
 
-class AIClient:
-    """
-    Hauptklasse zur Verwaltung verschiedener AI Provider
-    """
+class AIProvider:
+    """Basisklasse für AI Provider"""
     
-    def __init__(self, provider: AIProvider):
-        """
-        Initialisiert den AI Client mit einem Provider
-        
-        Args:
-            provider: AI Provider Instanz
-        """
-        self.provider = provider
+    def chat_complete(self, messages):
+        """Chat mit AI - zu implementieren von Subklassen"""
+        raise NotImplementedError
     
-    async def chat(self, message: str, context: Optional[Dict[str, Any]] = None) -> str:
-        """
-        Chat-Funktion für Benutzer-Interaktionen
-        
-        Args:
-            message: Benutzer-Nachricht
-            context: Optionaler Kontext
-            
-        Returns:
-            AI-generierte Antwort
-        """
-        # TODO: Implementierung folgt in Phase 2
-        return await self.provider.generate_response(message, context)
-    
-    async def understand_command(self, text: str) -> Dict[str, Any]:
-        """
-        Versteht und klassifiziert Befehle
-        
-        Args:
-            text: Benutzer-Eingabe
-            
-        Returns:
-            Dictionary mit Befehlsinformationen
-        """
-        # TODO: Implementierung folgt in Phase 2
-        return await self.provider.analyze_intent(text)
+    def analyze_intent(self, text):
+        """Analysiere Intent - zu implementieren von Subklassen"""
+        raise NotImplementedError

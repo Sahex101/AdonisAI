@@ -30,7 +30,7 @@ from src.ai.openrouter_provider import OpenRouterProvider
 from src.utils.nlp_utils import detect_command_type, parse_event_from_text
 
 # Calendar Integration
-from src.gcalendar.factory import create_calendar_provider
+from src.calendar.factory import create_calendar_provider
 
 # Context Management
 from src.utils.context_manager import ContextManager

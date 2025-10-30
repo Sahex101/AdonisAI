@@ -66,3 +66,18 @@ htmlcov/
 tmp/
 temp/
 *.tmp
+
+
+# WhatsApp Bridge (Node.js)
+whatsapp_bridge/node_modules/
+whatsapp_bridge/.wwebjs_auth/
+whatsapp_bridge/.wwebjs_cache/
+whatsapp_bridge/package-lock.json
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+on_hold/whatsapp_bridge/node_modules/
+on_hold/whatsapp_bridge/package-lock.json
