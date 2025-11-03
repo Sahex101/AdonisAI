@@ -1197,9 +1197,9 @@ Analysiere JETZT und antworte mit JSON-Action ODER hilfreicher Antwort:"""
             )
             
             conflict_warning = ""
-            if conflicts['has_conflict']:
-                conflict_warning = f"\n\n⚠️ {conflicts['warning']}\n"
-                for conflict in conflicts['conflicts']:
+            if conflicts:  # conflicts ist eine Liste von Events
+                conflict_warning = f"\n\n⚠️ Achtung: {len(conflicts)} Terminkonflikt(e) gefunden!\n"
+                for conflict in conflicts:
                     conflict_warning += f"  • {conflict.title} ({conflict.start.strftime('%H:%M')} - {conflict.end.strftime('%H:%M')})\n"
             
             # Bestätigung senden

@@ -81,3 +81,4 @@ whatsapp_bridge/package-lock.json
 
 on_hold/whatsapp_bridge/node_modules/
 on_hold/whatsapp_bridge/package-lock.json
+token.pickle

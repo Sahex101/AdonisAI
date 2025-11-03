@@ -102,42 +102,30 @@ class GoogleCalendarProvider(CalendarClient):
                         self.credentials_file, SCOPES
                     )
                     
-                    # Corporate Network: Nutze Console Flow statt Browser
-                    try:
-                        # Versuche zuerst lokalen Server (funktioniert außerhalb Corporate Network)
-                        self.creds = flow.run_local_server(port=0, open_browser=True)
-                    except Exception as e:
-                        # Fallback zu Console Flow (Corporate Network)
-                        logger.warning("⚠️  Lokaler Server fehlgeschlagen (Corporate Network?): {}".format(str(e)))
-                        self.creds = flow.run_console()
-                    except Exception as e:
-                        logger.warning(f"⚠️  Lokaler Server fehlgeschlagen (Corporate Network?): {e}")
-                        logger.info("🔄 Wechsle zu Console Flow...")
-                        logger.info("")
-                        logger.info("=" * 70)
-                        logger.info("📋 MANUELLE AUTHENTIFIZIERUNG (Corporate Network Workaround)")
-                        logger.info("=" * 70)
-                        logger.info("")
-                        logger.info("1. Kopiere die folgende URL:")
-                        logger.info("2. Öffne sie in deinem Browser")
-                        logger.info("3. Logge dich ein und erlaube Zugriff")
-                        logger.info("4. Kopiere den Authorization Code aus der URL")
-                        logger.info("5. Füge ihn unten ein")
-                        logger.info("")
-                        
-                        # Console-basierter Flow mit SSL Workaround
-                        self.creds = flow.run_console()
+                    # Verwende Console Flow (zuverlässiger als lokaler Server)
+                    logger.info("")
+                    logger.info("=" * 70)
+                    logger.info("📋 GOOGLE CALENDAR AUTHENTIFIZIERUNG")
+                    logger.info("=" * 70)
+                    logger.info("")
+                    logger.info("1. Kopiere die folgende URL:")
+                    logger.info("2. Öffne sie in deinem Browser")
+                    logger.info("3. Logge dich ein und erlaube Zugriff")
+                    logger.info("4. Kopiere den Authorization Code zurück")
+                    logger.info("")
+                    
+                    # Console-basierter Flow (funktioniert überall)
+                    self.creds = flow.run_console()
+                    logger.info("")
+                    logger.info("✅ Authentifizierung erfolgreich!")
+                    logger.info("")
                 
                 # Token speichern
                 with open(self.token_file, 'wb') as token:
                     pickle.dump(self.creds, token)
             
-            # Service erstellen mit SSL Workaround
-            import httplib2
-            http = httplib2.Http()
-            http.disable_ssl_certificate_validation = True
-            
-            self.service = build('calendar', 'v3', credentials=self.creds, http=http)
+            # Service erstellen (ohne http parameter - credentials übernehmen SSL)
+            self.service = build('calendar', 'v3', credentials=self.creds)
             
             logger.info("✅ Mit Google Calendar verbunden")
             return True
