@@ -93,7 +93,9 @@ class ContextManager:
         summary = "CHAT-VERLAUF:\n"
         for msg in messages[-5:]:  # Nur letzte 5 für Summary
             role_label = "User" if msg['role'] == 'user' else "AdonisAI"
-            summary += f"{role_label}: {msg['content'][:100]}...\n"
+            content = msg['content']
+            truncated = content[:100] + ("..." if len(content) > 100 else "")
+            summary += f"{role_label}: {truncated}\n"
         
         return summary
     
