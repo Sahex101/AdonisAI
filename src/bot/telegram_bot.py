@@ -726,6 +726,9 @@ class AdonisBot:
         # Wenn KI verfügbar: Lass KI die Anfrage analysieren und verarbeiten
         if self.ai_provider:
             try:
+                # Zeige Tipp-Indikator während AI verarbeitet
+                update.message.chat.send_action('typing')
+                
                 # Hole Chat-Historie
                 chat_history = self.context_manager.get_context(user.id)
                 
@@ -758,10 +761,10 @@ class AdonisBot:
                 logger.error(f"KI-Fehler: {e}")
                 # Fallback zu alter Logik
         
-        # Fallback ohne KI (alte Logik)
+        # Fallback ohne KI
         command_type = detect_command_type(message_text)
         
-        if command_type == 'calendar' and self.calendar_provider:
+        if command_type in ('list_events', 'create_event') and self.calendar_provider:
             self._handle_calendar_message(update, message_text)
         else:
             update.message.reply_text(f"Echo: {message_text}")
@@ -843,10 +846,10 @@ KRITISCHE REGELN:
 
 🔍 WENN User nach Terminen FRAGT:
 Beispiele: "Was steht an?", "Welche Termine?", "Was habe ich heute?"
-→ SOFORT antworten mit:
-{{"action": "list_events", "timeframe": "today"}}  # für heute
-{{"action": "list_events", "timeframe": "tomorrow"}}  # für morgen
-{{"action": "list_events", "timeframe": "week"}}  # für diese Woche
+→ SOFORT antworten mit einem dieser JSON-Objekte:
+{{"action": "list_events", "timeframe": "today"}}
+{{"action": "list_events", "timeframe": "tomorrow"}}
+{{"action": "list_events", "timeframe": "week"}}
 
 ✅ WENN User Termin ERSTELLEN will:
 Beispiele: "Erstelle Termin", "Meeting um 15 Uhr", "Termin morgen"
@@ -907,48 +910,64 @@ Analysiere JETZT und antworte mit JSON-Action ODER hilfreicher Antwort:"""
             ai_response: KI-Antwort
         """
         import json
-        import re
         
-        # Versuche JSON-Actions zu extrahieren (kann mehrere sein)
-        json_matches = re.findall(r'\{[^}]+\}', ai_response)
+        # Extrahiere alle JSON-Objekte aus der Antwort (auch verschachtelte)
+        json_matches = self._extract_json_objects(ai_response)
         
         if json_matches:
             actions_executed = False
-            for json_str in json_matches:
-                try:
-                    action_data = json.loads(json_str)
-                    action = action_data.get('action')
+            for action_data in json_matches:
+                action = action_data.get('action')
+                
+                if action == 'create_event' and self.calendar_provider:
+                    self._handle_calendar_message(update, original_message)
+                    actions_executed = True
+                
+                elif action == 'list_events' and self.calendar_provider:
+                    timeframe = action_data.get('timeframe', 'today')
                     
-                    if action == 'create_event' and self.calendar_provider:
-                        # Erstelle Termin
-                        self._handle_calendar_message(update, original_message)
-                        actions_executed = True
-                    
-                    elif action == 'list_events' and self.calendar_provider:
-                        # Liste Termine
-                        timeframe = action_data.get('timeframe', 'today')
-                        
-                        if timeframe == 'today':
-                            self.today_command(update, None)
-                        elif timeframe == 'tomorrow':
-                            self.tomorrow_command(update, None)
-                        elif timeframe == 'week':
-                            self.week_command(update, None)
-                        actions_executed = True
-                    
-                    elif action == 'next_event' and self.calendar_provider:
-                        # Zeige nächsten Termin
-                        self.next_command(update, None)
-                        actions_executed = True
-                        
-                except json.JSONDecodeError:
-                    continue  # Nächstes JSON versuchen
+                    if timeframe == 'today':
+                        self.today_command(update, None)
+                    elif timeframe == 'tomorrow':
+                        self.tomorrow_command(update, None)
+                    elif timeframe == 'week':
+                        self.week_command(update, None)
+                    actions_executed = True
+                
+                elif action == 'next_event' and self.calendar_provider:
+                    self.next_command(update, None)
+                    actions_executed = True
             
             if actions_executed:
-                return  # Actions ausgeführt, keine Text-Antwort nötig
+                return
         
         # Normale Text-Antwort (wenn keine Actions gefunden/ausgeführt)
         update.message.reply_text(ai_response)
+    
+    def _extract_json_objects(self, text: str) -> list:
+        """
+        Extrahiert alle gültigen JSON-Objekte aus einem Text,
+        inkl. verschachtelter Strukturen.
+        
+        Returns:
+            Liste von geparsten JSON-Dicts
+        """
+        import json
+        results = []
+        i = 0
+        while i < len(text):
+            if text[i] == '{':
+                decoder = json.JSONDecoder()
+                try:
+                    obj, end_idx = decoder.raw_decode(text, i)
+                    if isinstance(obj, dict):
+                        results.append(obj)
+                    i += end_idx - i
+                except json.JSONDecodeError:
+                    i += 1
+            else:
+                i += 1
+        return results
     
     def _handle_calendar_message(self, update: Update, message_text: str) -> None:
         """

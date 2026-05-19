@@ -303,31 +303,57 @@ def extract_keywords(text: str) -> list:
 
 def detect_command_type(text: str) -> str:
     """
-    Erkennt den Typ eines Befehls
-    
-    Args:
-        text: Benutzer-Eingabe
-        
+    Erkennt den Typ eines Befehls anhand von Kontext und Verben, nicht nur Keywords.
+
     Returns:
-        Befehlstyp (z.B. 'calendar', 'reminder', 'question', 'general')
+        Befehlstyp: 'create_event' | 'list_events' | 'delete_event' |
+                    'reminder' | 'question' | 'general'
     """
-    text_lower = text.lower()
-    
-    # Kalender-Keywords
-    calendar_keywords = ['termin', 'kalendar', 'meeting', 'datum', 'morgen', 'heute']
-    if any(keyword in text_lower for keyword in calendar_keywords):
-        return 'calendar'
-    
-    # Erinnerungs-Keywords
-    reminder_keywords = ['erinner', 'remind', 'vergiss nicht']
-    if any(keyword in text_lower for keyword in reminder_keywords):
+    text_lower = text.lower().strip()
+
+    # --- Kalender: ERSTELLEN (Verb + Objekt nötig) ---
+    create_verbs = [
+        'erstell', 'trage', 'füge', 'plan', 'mach', 'setze', 'buche',
+        'create', 'add', 'schedule', 'book', 'neu', 'neue', 'neuer', 'neues'
+    ]
+    create_objects = [
+        'termin', 'meeting', 'treffen', 'besprechung', 'appointment',
+        'event', 'erinnerung', 'verabredung'
+    ]
+    has_create_verb = any(v in text_lower for v in create_verbs)
+    has_create_obj = any(o in text_lower for o in create_objects)
+    if has_create_verb and has_create_obj:
+        return 'create_event'
+
+    # --- Kalender: ANZEIGEN (Abfrage-Verben + explizites Kalender-Objekt) ---
+    list_patterns = [
+        r'\b(was|zeig|zeige|welche|liste|hab ich|habe ich|stehen|gibt es)\b.*(termin|meeting|kalender|verabredung|besprechung)',
+        r'(termin|meeting|kalender).*(heute|morgen|übermorgen|woche|nächste)',
+        r'\b(was steht|was hab ich|was habe ich)\b',
+    ]
+    for pattern in list_patterns:
+        if re.search(pattern, text_lower):
+            return 'list_events'
+
+    # --- Kalender: LÖSCHEN ---
+    delete_verbs = ['lösch', 'entfern', 'cancel', 'absag', 'streiche', 'delete', 'remove']
+    delete_objects = ['termin', 'meeting', 'treffen', 'appointment', 'event']
+    has_delete_verb = any(v in text_lower for v in delete_verbs)
+    has_delete_obj = any(o in text_lower for o in delete_objects)
+    if has_delete_verb and has_delete_obj:
+        return 'delete_event'
+
+    # --- Erinnerung ---
+    reminder_keywords = ['erinner', 'remind', 'vergiss nicht', 'nicht vergessen']
+    if any(kw in text_lower for kw in reminder_keywords):
         return 'reminder'
-    
-    # Frage-Keywords
-    question_keywords = ['wie', 'was', 'wann', 'wo', 'wer', 'warum']
-    if any(text_lower.startswith(keyword) for keyword in question_keywords):
+
+    # --- Frage (kontextuelle Prüfung — kein blindes Keyword-Matching) ---
+    question_starters = ['wie ', 'was ', 'wann ', 'wo ', 'wer ', 'warum ', 'wieso ',
+                         'how ', 'what ', 'when ', 'where ', 'who ', 'why ']
+    if any(text_lower.startswith(s) for s in question_starters) or text_lower.endswith('?'):
         return 'question'
-    
+
     return 'general'
 
 
